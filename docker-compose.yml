@@ -8,13 +8,11 @@ services:
       - "8080:8080"
     environment:
       - PORT=8080
+      - FIREBASE_PROJECT_ID=${FIREBASE_PROJECT_ID:-puzzle-cris}
+      - FIREBASE_CLIENT_EMAIL=${FIREBASE_CLIENT_EMAIL:-}
+      - FIREBASE_PRIVATE_KEY=${FIREBASE_PRIVATE_KEY:-}
       - PUBLIC_URL=${PUBLIC_URL:-}
       - ADMIN_EMAILS=${ADMIN_EMAILS:-}
       - ALLOW_OPEN_REGISTRATION=${ALLOW_OPEN_REGISTRATION:-true}
       - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID:-}
       - GOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET:-}
-    volumes:
-      - cris-data:/app/data
-
-volumes:
-  cris-data:

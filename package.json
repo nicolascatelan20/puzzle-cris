@@ -15,5 +15,8 @@
     "import": "node tools/import-from-firebase.mjs",
     "patch": "node tools/patch-bundle.mjs",
     "fonts": "node tools/selfhost-fonts.mjs"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.0.0"
   }
 }

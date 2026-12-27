@@ -2,12 +2,12 @@
 
 Cópia do site **[crisordemparanormal.com](https://crisordemparanormal.com)** — C.R.I.S., a
 plataforma de fichas digitais do RPG *Ordem Paranormal*, criada por **Bruno "Soul" Sargi** em
-setembro de 2022 — adaptada para rodar **100% offline, sem Firebase** e sem nenhum serviço externo.
+setembro de 2022 — adaptada para rodar no Render usando o **Cloud Firestore** como persistência dos dados.
 
 > **O C.R.I.S. original tem encerramento anunciado para 23 de dezembro de 2026.** (anúncio do autor em
 > 15/12/2026). Este repositório é uma cópia de preservação: o frontend original (bundle, CSS,
-> imagens, fontes) foi espelhado como estava no ar e a sua camada de dados (Firebase Auth,
-> Firestore e Storage) foi substituída por um servidor Node.js local.
+> imagens, fontes) foi espelhado como estava no ar e a camada de dados agora usa o Cloud Firestore
+> por meio do backend Node.js. O Firebase Storage permanece desativado.
 
 - O que é: espelho do site + servidor local + importador de dados do Firestore original.
 - O que **não** é: não é oficial, não é endossado pelo autor nem pela Jambô Editora, não tem fins
@@ -57,9 +57,9 @@ permite trazer fichas/campanhas/homebrew de lá para o banco local (veja
 | --- | --- |
 | `public/` | Frontend original espelhado (bundle JS, CSS, imagens, fontes self-hosted) + shims locais |
 | `public/__cris/` | Camada nova: shim de rede, cliente Firestore local e cliente de login |
-| `server/` | Servidor Node.js sem dependências: estáticos, API de dados (Firestore em JSON), Auth, Storage, login |
+| `server/` | Servidor Node.js: estáticos, API de dados, autenticação e integração com o Cloud Firestore |
 | `tools/` | Scripts de build (`patch-bundle`, `selfhost-fonts`) e o importador do Firestore |
-| `data/` | Banco local (`db.json`), uploads e segredo JWT — criado na primeira execução |
+| `data/` | Diretório legado; não é usado como banco nem para uploads |
 | `CREDITS.md` | Atribuição ao autor original e aos criadores de Ordem Paranormal |
 | `NOTICE.md` | Propriedade intelectual, compromissos (não comercial, remoção) e contato |
 | `LICENSE` | MIT — **apenas** para o código novo (servidor, shims, scripts); não cobre o bundle/imagens |
@@ -78,12 +78,13 @@ cp .env.example .env      # opcional
 npm start                 # ou: node server/index.mjs
 ```
 
-Abra **http://localhost:8080**. O servidor cria `data/db.json` na primeira execução.
+Abra **http://localhost:8080**. O servidor conecta ao Firestore usando as variáveis de ambiente
+configuradas no `.env` local ou no ambiente do Render.
 
 ### Com Docker
 
 ```bash
-docker compose up -d --build     # sobe em http://localhost:8080, dados no volume cris-data
+docker compose up -d --build     # sobe em http://localhost:8080
 ```
 
 ### Variáveis de ambiente (opcionais)
@@ -92,7 +93,10 @@ docker compose up -d --build     # sobe em http://localhost:8080, dados no volum
 | --- | --- | --- |
 | `PORT` / `HOST` | `8080` / `0.0.0.0` | porta e interface |
 | `PUBLIC_URL` | (deduzido do request) | URL pública, ex.: `https://cris.exemplo.com` |
-| `DATA_DIR` | `./data` | onde ficam `db.json`, uploads e o segredo JWT |
+| `FIREBASE_PROJECT_ID` | `puzzle-cris` | ID do projeto Firebase |
+| `FIREBASE_CLIENT_EMAIL` | — | e-mail da Service Account do backend |
+| `FIREBASE_PRIVATE_KEY` | — | chave privada da Service Account; no Render, mantenha os `\\n` |
+| `JWT_SECRET` | (opcional) | segredo estável para os tokens locais; a chave privada é usada como fallback |
 | `ADMIN_EMAILS` | — | e-mails (vírgula) que ganham tier 7 (Equipe) ao entrar |
 | `ALLOW_OPEN_REGISTRATION` | `true` | `false` = só contas já existentes entram |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | — | ativam "Entrar com Google" (opcional) |
@@ -123,7 +127,10 @@ Contas com e-mail em `ADMIN_EMAILS` recebem tier 7 (Equipe).
 > com um clique. Internamente o servidor usa `<uid>@cris.local` como e-mail "efetivo", porque o
 > frontend original exige um e-mail no usuário autenticado.
 
-## Importar os dados do C.R.I.S. original
+## Importar os dados do C.R.I.S. original (legado)
+
+Esta ferramenta é mantida apenas para referência e snapshots antigos. A configuração atual começa
+com o Firestore vazio e não importa `data/db.json`; esse arquivo não é usado pelo servidor.
 
 O site tem encerramento anunciado para 23 de dezembro, mas o Firestore ainda está acessível publicamente com a API key que vinha no
 bundle do site (enquanto o projeto Firebase não for desligado). O script
@@ -204,14 +211,13 @@ memória). Por isso:
 - o script mostra a contagem e o tamanho estimados antes de baixar e respeita `--max-mb`;
 - cada documento importado funciona normalmente no app — dá para importar aos poucos.
 
-As fotos (perfil, campanha, ameaça, ficha) ficam no Firebase Storage e os documentos só guardam a
-URL. O importador baixa essas imagens para `data/uploads/` e anota em `db.json` → `files`; na hora
-de ler, o `fs-client.js` troca `https://firebasestorage.googleapis.com/...` pelo host local, então
-elas continuam aparecendo offline. Use `--no-images` se quiser só os documentos.
+As imagens não são persistidas nesta configuração: o Firebase Storage permanece desativado para
+manter o projeto no plano Spark. As imagens estáticas já incluídas em `public/img/` continuam
+disponíveis normalmente.
 
 Depois de importar:
 
-1. **pare e reinicie o servidor** (`Ctrl+C` e `npm start`) para ele recarregar o `db.json`;
+1. **reinicie o servidor** (`Ctrl+C` e `npm start`) se alterar as variáveis de ambiente;
 2. abra a página de login local — a conta do usuário importado aparece na lista (busque pelo nome);
 3. entre: as fichas, campanhas e homebrew dele estarão lá, no mesmo lugar.
 
@@ -277,8 +283,8 @@ São poucas e todas para conseguir rodar offline:
 - **Sem anúncios, sem GTM/Analytics, sem Google Fonts/Typekit** — anúncios e rastreadores são
   neutralizados pelo `shim.js`, e as fontes são servidas de `public/fonts/`.
 - **Escrita exige login.** Leitura de dados é pública (como no Firestore original), mas
-  `POST /api/fs/set|update|add|delete` e upload/remoção no Storage sem sessão respondem `401` —
-  assim ninguém com a URL consegue vandalizar o banco.
+  `POST /api/fs/set|update|add|delete` sem sessão respondem `401` — assim ninguém com a URL consegue
+  vandalizar o banco. Uploads de imagem respondem `501`, porque o Storage está desativado.
 - **`/assets/*` não fica mais “immutable” no navegador**: os bundles são patchados no lugar (sem
   mudar o hash do Vite), então o servidor manda `Cache-Control: no-cache` (revalida por ETag) e o
   `patch-bundle.mjs` acrescenta `?v=<hash do conteúdo>` nas referências de `.js`, assim um simples
@@ -288,8 +294,8 @@ São poucas e todas para conseguir rodar offline:
 
 ## Como funciona (arquitetura)
 
-O frontend original é um SPA Vue 3 + Vite que fala diretamente com o Firebase. Em vez de reescrever
-a aplicação, o espelho mantém os bundles originais e intercepta apenas a camada de dados:
+O frontend original é um SPA Vue 3 + Vite. Em vez de reescrever a aplicação, o espelho mantém os
+bundles originais e intercepta a camada de dados, que agora é persistida no Cloud Firestore:
 
 1. **`public/__cris/shim.js`** (carregado antes do bundle) redireciona as URLs do Firebase
    (`identitytoolkit.googleapis.com`, `securetoken.googleapis.com`, `firestore.googleapis.com`,
@@ -301,18 +307,18 @@ a aplicação, o espelho mantém os bundles originais e intercepta apenas a cama
    `/api/fs/*` — com polling de 1 s para `onSnapshot`.
 3. **`tools/patch-bundle.mjs`** injeta no bundle um bloco que troca as funções importadas do SDK do
    Firebase pelas versões locais (`window.CRIS.fs.*`) e as de login (`signInWithPopup` →
-   `/__cris/login`), aponta o Storage para o servidor local, libera a Mesa Virtual (remove a
+  `/__cris/login`), mantém uploads desativados, libera a Mesa Virtual (remove a
    exigência de patente `tier >= 4` e o guard que jogava links diretos de `/mesa-virtual/:id` em
    `/campanhas`) e ajusta a patente (todos no nível 7, links locais em vez do Catarse, links de
    compartilhar/stream no host local).
 4. **Servidor** (`server/`):
-   - `store.mjs` — banco JSON (`data/db.json`) com semântica de coleções/documentos do Firestore
+   - `store.mjs` — adaptador do Cloud Firestore com semântica de coleções/documentos usada pelo app
      (tipos, `mapValue`, `arrayValue`, `timestamp`, `increment`, `arrayUnion`, filtros etc.);
    - `api.mjs` — API local de dados (`/api/fs/get|query|set|update|add|delete`) e de sessão
      (`/api/auth/*`);
    - `firebase-rest.mjs` — emula os endpoints REST do Firebase Auth (`accounts:lookup`,
      `accounts:signInWithIdp`, `securetoken/v1/token`) que o SDK original ainda chama;
-   - `storage.mjs` — emula o Firebase Storage (`/v0/b/<bucket>/o`, multipart, `?alt=media`);
+   - `storage.mjs` — responde que uploads do Firebase Storage estão desativados no plano Spark;
    - `login.mjs` — página de login local e fluxo OAuth do Google;
    - `static.mjs` — arquivos estáticos com fallback de SPA (`index.html`), páginas locais sem
      extensão (`/__cris/patente` → `.html`) e `no-cache` para `/assets/` e `/__cris/`.
@@ -334,10 +340,10 @@ node tools/selfhost-fonts.mjs    # rebaixa fontes e reescreve o CSS principal
 cris-selfhost/
 ├── server/                    servidor local (Node puro, sem dependências)
 │   ├── index.mjs              HTTP + rotas
-│   ├── store.mjs              banco JSON com semântica Firestore
+│   ├── store.mjs              adaptador do Cloud Firestore
 │   ├── api.mjs                /api/fs/* e /api/auth/*
 │   ├── firebase-rest.mjs      emulação REST do Firebase Auth
-│   ├── storage.mjs            emulação do Firebase Storage
+│   ├── storage.mjs            endpoint de Storage desativado no plano Spark
 │   ├── login.mjs              página de login local + OAuth
 │   ├── static.mjs             estáticos + fallback de SPA
 │   ├── tokens.mjs             JWT/refresh tokens no formato Firebase
@@ -361,8 +367,8 @@ cris-selfhost/
 
 ## Publicar / hospedar
 
-O repositório é autossuficiente: envie a pasta inteira (~80 MB). `data/db.json`,
-`data/jwt-secret.txt` e `data/uploads/` ficam fora do git (veja `.gitignore`).
+O repositório contém o frontend e o backend. Configure as credenciais do Firestore no Render;
+nenhuma chave privada deve ser commitada no repositório.
 
 > **GitHub Pages não serve para hospedar o app inteiro**: Pages só entrega arquivos estáticos e
 > aqui existe um servidor Node (login, dados, uploads). Use Pages no máximo para uma página de
@@ -370,11 +376,10 @@ O repositório é autossuficiente: envie a pasta inteira (~80 MB). `data/db.json
 
 Opções para hospedar de verdade:
 
-- **Docker** em qualquer VPS/PC: `docker compose up -d --build` (porta 8080, volume `cris-data`).
-- **Render / Railway / Fly.io**: build pelo `Dockerfile`, porta 8080, volume para
-  `/app/data`. Há um [`render.yaml`](render.yaml) pronto (Blueprint → New Blueprint Instance). No
-  Render, disco persistente só existe em plano pago (o blueprint já usa `starter`); no free tier
-  dá para usar sem disco, mas os dados somem a cada deploy/restart, e o serviço hiberna sem tráfego.
+- **Docker** em qualquer VPS/PC: `docker compose up -d --build` (porta 8080).
+- **Render / Railway / Fly.io**: build pelo `Dockerfile`, porta 8080 e variáveis do Firebase.
+  O [`render.yaml`](render.yaml) já declara as variáveis necessárias; o Firestore mantém os dados
+  mesmo quando o serviço é reiniciado.
 - **Máquina local + túnel** (Cloudflare Tunnel / ngrok) apontando para `localhost:8080`.
 
 Em qualquer caso, defina `PUBLIC_URL` (ex.: `https://cris.exemplo.com`) e, se quiser login com
