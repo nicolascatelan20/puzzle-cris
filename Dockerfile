@@ -9,8 +9,7 @@ RUN npm ci --omit=dev
 COPY server ./server
 COPY public ./public
 
-ENV PORT=8080 HOST=0.0.0.0 DATA_DIR=/app/data
-VOLUME /app/data
+ENV PORT=8080 HOST=0.0.0.0
 EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s \

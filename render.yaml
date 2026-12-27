@@ -30,7 +30,3 @@ services:
         sync: false
       - key: GOOGLE_CLIENT_SECRET
         sync: false
-    disk:
-      name: cris-data
-      mountPath: /app/data
-      sizeGB: 1
