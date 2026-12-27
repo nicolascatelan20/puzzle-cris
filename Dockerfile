@@ -2,8 +2,10 @@ FROM node:22-alpine
 
 WORKDIR /app
 
-# Sem dependências externas: o servidor usa apenas módulos nativos do Node.
+# Instala o Firebase Admin SDK usado pelo adaptador do Cloud Storage.
 COPY package.json ./
+COPY package-lock.json ./
+RUN npm ci --omit=dev
 COPY server ./server
 COPY public ./public
 

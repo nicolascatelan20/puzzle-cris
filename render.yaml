@@ -14,6 +14,14 @@ services:
         value: 8080
       - key: DATA_DIR
         value: /app/data
+      - key: FIREBASE_PROJECT_ID
+        value: puzzle-cris
+      - key: FIREBASE_CLIENT_EMAIL
+        sync: false
+      - key: FIREBASE_PRIVATE_KEY
+        sync: false
+      - key: FIREBASE_STORAGE_BUCKET
+        value: puzzle-cris.firebasestorage.app
       - key: PUBLIC_URL
         sync: false
       - key: ADMIN_EMAILS
