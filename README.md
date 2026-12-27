@@ -6,8 +6,9 @@ setembro de 2022 — adaptada para rodar no Render usando o **Cloud Firestore** 
 
 > **O C.R.I.S. original tem encerramento anunciado para 23 de dezembro de 2026.** (anúncio do autor em
 > 15/12/2026). Este repositório é uma cópia de preservação: o frontend original (bundle, CSS,
-> imagens, fontes) foi espelhado como estava no ar e a camada de dados agora usa o Cloud Firestore
-> por meio do backend Node.js. O Firebase Storage permanece desativado.
+> imagens, fontes) foi espelhado como estava no ar e a sua camada de dados (Firebase Auth,
+> Firestore) foi substituída por um servidor Node.js local; os uploads do Storage
+> são persistidos no Cloud Storage do Firebase.
 
 - O que é: espelho do site + servidor local + importador de dados do Firestore original.
 - O que **não** é: não é oficial, não é endossado pelo autor nem pela Jambô Editora, não tem fins
@@ -57,7 +58,7 @@ permite trazer fichas/campanhas/homebrew de lá para o banco local (veja
 | --- | --- |
 | `public/` | Frontend original espelhado (bundle JS, CSS, imagens, fontes self-hosted) + shims locais |
 | `public/__cris/` | Camada nova: shim de rede, cliente Firestore local e cliente de login |
-| `server/` | Servidor Node.js: estáticos, API de dados, autenticação e integração com o Cloud Firestore |
+| `server/` | Servidor Node.js: estáticos, API de dados, Auth local, Firebase Storage e login |
 | `tools/` | Scripts de build (`patch-bundle`, `selfhost-fonts`) e o importador do Firestore |
 | `data/` | Diretório legado; não é usado como banco nem para uploads |
 | `CREDITS.md` | Atribuição ao autor original e aos criadores de Ordem Paranormal |
@@ -100,6 +101,9 @@ docker compose up -d --build     # sobe em http://localhost:8080
 | `ADMIN_EMAILS` | — | e-mails (vírgula) que ganham tier 7 (Equipe) ao entrar |
 | `ALLOW_OPEN_REGISTRATION` | `true` | `false` = só contas já existentes entram |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | — | ativam "Entrar com Google" (opcional) |
+| `FIREBASE_PROJECT_ID` | `puzzle-cris` | projeto Firebase usado pela Service Account |
+| `FIREBASE_CLIENT_EMAIL` / `FIREBASE_PRIVATE_KEY` | — | credenciais da Service Account do backend |
+| `FIREBASE_STORAGE_BUCKET` | `puzzle-cris.firebasestorage.app` | bucket real do Cloud Storage, sem `gs://` |
 | `ACCESS_LOG` | `0` | `1` = loga cada requisição no console |
 
 ## Login
@@ -234,8 +238,7 @@ Depois de importar:
 ## O que funciona
 
 - Todas as páginas públicas: home, blog (≈60 posts), ameaças, sobre, política de privacidade etc.
-- Conta: login/logout, perfil (`/perfil/:id`), patente, foto de perfil (upload local em
-  `data/uploads/`).
+- Conta: login/logout, perfil (`/perfil/:id`), patente e foto de perfil (upload no Firebase Storage).
 - Agentes: criação passo a passo (`/novo-agente`), lista (`/agentes`), ficha completa
   (`/agente/:id`) com perícias, ataques, poderes, rituais, inventário e rolagens.
 - Campanhas: criar/editar, convidar jogadores, adicionar agentes, combates, escudo do mestre
@@ -276,8 +279,8 @@ São poucas e todas para conseguir rodar offline:
   carrossel “Quero Apoiar o C.R.I.S.” apontavam para o Catarse e agora abrem `/__cris/patente`;
   os links de compartilhar ficha, portrait do OBS (`/agente/stream/:id`) e campanha apontavam para
   `crisordemparanormal.com` e agora usam o host local (`window.location.origin`). As imagens que
-  vinham do Firebase Storage (`firebasestorage.googleapis.com`) são reescritas para o servidor
-  local pelo `fs-client.js` e baixadas pelo importador para `data/uploads/`. Continuam externos
+  vinham do Firebase Storage (`firebasestorage.googleapis.com`) são reescritas para o endpoint
+  compatível do servidor. Continuam externos
   só os créditos: Jambô Editora, “Powered by Soul” (Twitch), Discord, X/@CrisOrdemPrnml e as
   campanhas dos criadores de conteúdo citadas nas fontes do homebrew.
 - **Sem anúncios, sem GTM/Analytics, sem Google Fonts/Typekit** — anúncios e rastreadores são
@@ -318,14 +321,14 @@ bundles originais e intercepta a camada de dados, que agora é persistida no Clo
      (`/api/auth/*`);
    - `firebase-rest.mjs` — emula os endpoints REST do Firebase Auth (`accounts:lookup`,
      `accounts:signInWithIdp`, `securetoken/v1/token`) que o SDK original ainda chama;
-   - `storage.mjs` — responde que uploads do Firebase Storage estão desativados no plano Spark;
+   - `storage.mjs` — integra o Firebase Storage real mantendo o endpoint compatível (`/v0/b/<bucket>/o`);
    - `login.mjs` — página de login local e fluxo OAuth do Google;
    - `static.mjs` — arquivos estáticos com fallback de SPA (`index.html`), páginas locais sem
      extensão (`/__cris/patente` → `.html`) e `no-cache` para `/assets/` e `/__cris/`.
 5. **Fontes** — `tools/selfhost-fonts.mjs` baixou Google Fonts e Adobe Typekit para
    `public/fonts/`; o CSS principal importa `google.css` / `typekit.css` locais.
 
-Nenhuma requisição sai para a internet com o app rodando (verificado: zero requests externos).
+O backend faz requisições autenticadas ao Firebase Storage para persistir uploads e servir arquivos.
 
 ### Regerar/atualizar
 

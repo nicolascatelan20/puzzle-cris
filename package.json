@@ -14,9 +14,10 @@
     "dev": "node server/index.mjs",
     "import": "node tools/import-from-firebase.mjs",
     "patch": "node tools/patch-bundle.mjs",
-    "fonts": "node tools/selfhost-fonts.mjs"
+    "fonts": "node tools/selfhost-fonts.mjs",
+    "migrate-storage": "node tools/migrate-uploads-to-firebase.mjs"
   },
   "dependencies": {
-    "firebase-admin": "^13.0.0"
+    "firebase-admin": "^13.10.0"
   }
 }

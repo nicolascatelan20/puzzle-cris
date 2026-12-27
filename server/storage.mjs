@@ -1,161 +1,182 @@
 /**
- * Emulação mínima do Firebase Storage (REST) usada pelo C.R.I.S. para
- * armazenar fotos de perfil (imagens de personagem vão em base64 no Firestore).
+ * Adaptador compatível com o Firebase Storage REST usado pelo C.R.I.S.
  *
- *   POST   /v0/b/:bucket/o?name=<caminho>       (uploadType=multipart)
- *   GET    /v0/b/:bucket/o/:path                (metadados)
- *   GET    /v0/b/:bucket/o/:path?alt=media      (download)
- *   DELETE /v0/b/:bucket/o/:path
+ * Os endpoints permanecem locais para que o frontend legado continue
+ * funcionando, mas os objetos são persistidos no bucket real do Firebase.
+ * O nome do bucket enviado pelo cliente pode ser legado; o backend sempre usa
+ * FIREBASE_STORAGE_BUCKET como destino real.
  */
-import fs from 'node:fs';
-import path from 'node:path';
 import crypto from 'node:crypto';
-import { config, dataPath } from './config.mjs';
-import { getDb, save } from './store.mjs';
+import { getStorageBucket } from './firebase-admin.mjs';
 import { currentUid } from './api.mjs';
 import { readBody, sendJson, sendBuffer } from './http-util.mjs';
 
-function uploadsDir(bucket) {
-  return dataPath('uploads', bucket.replace(/[^A-Za-z0-9._-]/g, '_'));
-}
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+const DOWNLOAD_TOKEN_KEY = 'firebaseStorageDownloadTokens';
 
-function safeRel(p) {
-  const clean = String(p || '').replace(/\\/g, '/').replace(/^\/+/, '');
-  const parts = clean.split('/').filter(s => s && s !== '.' && s !== '..');
+function safeRel(value) {
+  const clean = String(value || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  const parts = clean.split('/').filter(part => part && part !== '.' && part !== '..');
   return parts.join('/');
 }
 
-function filePath(bucket, objectPath) {
-  return path.join(uploadsDir(bucket), safeRel(objectPath));
-}
-
-function metadataFor(bucket, objectPath) {
-  const db = getDb();
-  const key = `${bucket}/${objectPath}`;
-  const rec = db.files[key];
-  const abs = filePath(bucket, objectPath);
-  if (!rec || !fs.existsSync(abs)) return null;
-  const stat = fs.statSync(abs);
+function responseMetadata(requestedBucket, objectPath, metadata) {
+  const customMetadata = metadata.metadata || {};
   return {
     name: objectPath,
-    bucket,
-    generation: rec.generation || '1',
-    metageneration: '1',
-    contentType: rec.contentType || 'application/octet-stream',
-    timeCreated: rec.timeCreated,
-    updated: rec.updated || rec.timeCreated,
-    storageClass: 'STANDARD',
-    size: String(stat.size),
-    md5Hash: rec.md5Hash || '',
-    downloadTokens: rec.token,
+    bucket: requestedBucket,
+    generation: metadata.generation,
+    metageneration: metadata.metageneration,
+    contentType: metadata.contentType || 'application/octet-stream',
+    timeCreated: metadata.timeCreated,
+    updated: metadata.updated || metadata.timeCreated,
+    storageClass: metadata.storageClass || 'STANDARD',
+    size: String(metadata.size || 0),
+    md5Hash: metadata.md5Hash || '',
+    downloadTokens: customMetadata[DOWNLOAD_TOKEN_KEY] || '',
     fullPath: objectPath,
   };
 }
 
-function parseMultipart(buf, boundary) {
-  const delim = Buffer.from('--' + boundary);
+function parseMultipart(buffer, boundary) {
+  const delimiter = Buffer.from('--' + boundary);
   const parts = [];
-  let start = buf.indexOf(delim);
+  let start = buffer.indexOf(delimiter);
   while (start >= 0) {
-    const from = start + delim.length;
-    const next = buf.indexOf(delim, from);
+    const from = start + delimiter.length;
+    const next = buffer.indexOf(delimiter, from);
     if (next < 0) break;
-    parts.push(buf.slice(from, next));
+    parts.push(buffer.slice(from, next));
     start = next;
   }
-  // remove CRLF inicial/final e separa cabeçalhos do corpo
+
   return parts.map(part => {
-    let p = part;
-    if (p.slice(0, 2).toString() === '\r\n') p = p.slice(2);
-    if (p.slice(-2).toString() === '\r\n') p = p.slice(0, -2);
-    const sep = p.indexOf('\r\n\r\n');
-    if (sep < 0) return { headers: {}, body: p };
-    const headersRaw = p.slice(0, sep).toString('utf8');
+    let current = part;
+    if (current.slice(0, 2).toString() === '\r\n') current = current.slice(2);
+    if (current.slice(-2).toString() === '\r\n') current = current.slice(0, -2);
+    const separator = current.indexOf('\r\n\r\n');
+    if (separator < 0) return { headers: {}, body: current };
+
     const headers = {};
-    for (const line of headersRaw.split('\r\n')) {
-      const i = line.indexOf(':');
-      if (i > 0) headers[line.slice(0, i).trim().toLowerCase()] = line.slice(i + 1).trim();
+    for (const line of current.slice(0, separator).toString('utf8').split('\r\n')) {
+      const index = line.indexOf(':');
+      if (index > 0) headers[line.slice(0, index).trim().toLowerCase()] = line.slice(index + 1).trim();
     }
-    return { headers, body: p.slice(sep + 4) };
+    return { headers, body: current.slice(separator + 4) };
   });
 }
 
+function notFound(res) {
+  return sendJson(res, 404, { error: { code: 404, message: 'Not Found' } });
+}
+
+function isNotFound(error) {
+  return error && (error.code === 404 || error.code === '404');
+}
+
 export async function handleStorage(req, res, url) {
-  const m = /^\/v0\/b\/([^/]+)\/o(?:\/(.+))?$/.exec(url.pathname);
-  if (!m) return false;
-  const bucket = decodeURIComponent(m[1]);
-  const objectPath = m[2] ? decodeURIComponent(m[2]) : '';
+  const match = /^\/v0\/b\/([^/]+)\/o(?:\/(.+))?$/.exec(url.pathname);
+  if (!match) return false;
+
+  const requestedBucket = decodeURIComponent(match[1]);
+  const objectPath = match[2] ? decodeURIComponent(match[2]) : '';
   const method = req.method.toUpperCase();
 
-  /* -------------------------------- upload -------------------------------- */
+  if (objectPath && !safeRel(objectPath)) {
+    return sendJson(res, 400, { error: { code: 400, message: 'caminho inválido' } });
+  }
+  if ((method === 'POST' || method === 'DELETE') && !currentUid(req)) {
+    return sendJson(res, 401, { error: { code: 401, message: 'unauthorized' } });
+  }
+
+  let bucket;
+  try {
+    bucket = getStorageBucket();
+  } catch (error) {
+    console.error('[firebase-storage] configuração inválida:', error.message);
+    return sendJson(res, 503, { error: { code: 503, message: 'Firebase Storage não configurado' } });
+  }
+
   if (method === 'POST' && objectPath === '') {
-    if (!currentUid(req)) return sendJson(res, 401, { error: { code: 401, message: 'unauthorized' } });
-    const name = url.searchParams.get('name') || '';
-    const target = safeRel(name);
-    if (!target) return sendJson(res, 400, { error: { code: 400, message: 'name obrigatório' } });
-    const buf = await readBody(req);
-    const contentTypeHeader = req.headers['content-type'] || '';
-    let dataBuf = buf;
-    let meta = {};
-    if (contentTypeHeader.startsWith('multipart/')) {
-      const boundary = /boundary=(?:"([^"]+)"|([^;]+))/.exec(contentTypeHeader);
-      const b = boundary ? (boundary[1] || boundary[2]) : null;
-      if (b) {
-        const parts = parseMultipart(buf, b);
-        const jsonPart = parts.find(p => (p.headers['content-type'] || '').includes('application/json'));
-        const mediaPart = parts.find(p => p !== jsonPart);
+    const uploadPath = safeRel(url.searchParams.get('name') || '');
+    if (!uploadPath) return sendJson(res, 400, { error: { code: 400, message: 'nome obrigatório' } });
+
+    const buffer = await readBody(req, MAX_UPLOAD_BYTES);
+    const requestContentType = req.headers['content-type'] || '';
+    let data = buffer;
+    let uploadMetadata = {};
+
+    if (requestContentType.startsWith('multipart/')) {
+      const boundaryMatch = /boundary=(?:"([^"]+)"|([^;]+))/.exec(requestContentType);
+      const boundary = boundaryMatch && (boundaryMatch[1] || boundaryMatch[2]);
+      if (boundary) {
+        const parts = parseMultipart(buffer, boundary);
+        const jsonPart = parts.find(part => (part.headers['content-type'] || '').includes('application/json'));
+        const mediaPart = parts.find(part => part !== jsonPart);
         if (jsonPart) {
-          try { meta = JSON.parse(jsonPart.body.toString('utf8')); } catch { meta = {}; }
+          try { uploadMetadata = JSON.parse(jsonPart.body.toString('utf8')); } catch { uploadMetadata = {}; }
         }
-        if (mediaPart) dataBuf = mediaPart.body;
+        if (mediaPart) data = mediaPart.body;
       }
     }
 
-    const abs = filePath(bucket, target);
-    fs.mkdirSync(path.dirname(abs), { recursive: true });
-    fs.writeFileSync(abs, dataBuf);
+    const contentType = uploadMetadata.contentType ||
+      (requestContentType.startsWith('image/') ? requestContentType.split(';')[0] : '');
+    if (!contentType.startsWith('image/')) {
+      return sendJson(res, 415, { error: { code: 415, message: 'somente imagens são aceitas' } });
+    }
+    if (!data.length || data.length > MAX_UPLOAD_BYTES) {
+      return sendJson(res, 413, { error: { code: 413, message: 'arquivo excede o limite permitido' } });
+    }
 
-    const db = getDb();
-    const now = new Date().toISOString();
     const token = crypto.randomUUID();
-    db.files[`${bucket}/${target}`] = {
-      contentType: meta.contentType || contentTypeHeader.split(';')[0] || 'application/octet-stream',
-      size: dataBuf.length,
-      md5Hash: crypto.createHash('md5').update(dataBuf).digest('base64'),
-      generation: String(Date.now()),
-      timeCreated: now,
-      updated: now,
-      token,
-    };
-    save();
-    return sendJson(res, 200, metadataFor(bucket, target));
+    const file = bucket.file(uploadPath);
+    await file.save(data, {
+      resumable: false,
+      metadata: {
+        contentType,
+        metadata: {
+          [DOWNLOAD_TOKEN_KEY]: token,
+          ...(uploadMetadata.customMetadata || {}),
+        },
+      },
+    });
+    const [metadata] = await file.getMetadata();
+    return sendJson(res, 200, responseMetadata(requestedBucket, uploadPath, metadata));
   }
 
-  /* ------------------------------ metadados ------------------------------ */
+  const target = safeRel(objectPath);
+  const file = bucket.file(target);
+
   if (method === 'GET' && url.searchParams.get('alt') === 'media') {
-    const abs = filePath(bucket, objectPath);
-    if (!fs.existsSync(abs)) return sendJson(res, 404, { error: { code: 404, message: 'Not Found' } });
-    const meta = metadataFor(bucket, objectPath) || {};
-    const data = fs.readFileSync(abs);
-    return sendBuffer(res, 200, data, meta.contentType || 'application/octet-stream', {
-      'Cache-Control': 'public, max-age=31536000, immutable',
-    });
+    try {
+      const [[data], [metadata]] = await Promise.all([file.download(), file.getMetadata()]);
+      return sendBuffer(res, 200, data, metadata.contentType || 'application/octet-stream', {
+        'Cache-Control': 'public, max-age=31536000, immutable',
+      });
+    } catch (error) {
+      if (isNotFound(error)) return notFound(res);
+      throw error;
+    }
   }
 
   if (method === 'GET') {
-    const meta = metadataFor(bucket, objectPath);
-    if (!meta) return sendJson(res, 404, { error: { code: 404, message: 'Not Found' } });
-    return sendJson(res, 200, meta);
+    try {
+      const [metadata] = await file.getMetadata();
+      return sendJson(res, 200, responseMetadata(requestedBucket, target, metadata));
+    } catch (error) {
+      if (isNotFound(error)) return notFound(res);
+      throw error;
+    }
   }
 
-  /* ------------------------------- delete -------------------------------- */
   if (method === 'DELETE') {
-    if (!currentUid(req)) return sendJson(res, 401, { error: { code: 401, message: 'unauthorized' } });
-    const abs = filePath(bucket, objectPath);
-    const db = getDb();
-    delete db.files[`${bucket}/${objectPath}`];
-    save();
-    if (fs.existsSync(abs)) fs.unlinkSync(abs);
+    try {
+      await file.delete();
+    } catch (error) {
+      if (isNotFound(error)) return notFound(res);
+      throw error;
+    }
     return sendJson(res, 200, {});
   }
 
